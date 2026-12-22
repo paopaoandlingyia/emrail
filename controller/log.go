@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 
@@ -71,9 +72,18 @@ func GetAllLogs(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	logs, total, err := model.GetAllLogs(filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	mode := model.LogPageMode(c.Query("mode"))
+	if pageInfo.PageSize <= 0 || pageInfo.Page < 1 || pageInfo.Page > (math.MaxInt-1)/pageInfo.PageSize {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	logs, total, err := model.GetAllLogs(c.Request.Context(), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), mode)
 	if err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if mode == model.LogCountOnly {
+		common.ApiSuccess(c, gin.H{"total": total})
 		return
 	}
 	if c.GetInt("role") < common.RoleRootUser {
@@ -81,8 +91,16 @@ func GetAllLogs(c *gin.Context) {
 	} else {
 		model.FormatRootLogs(logs)
 	}
-	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(logs)
+	if total == model.LogTotalPending {
+		pageInfo.SetTotal(pageInfo.GetEndIdx() + 1)
+		common.ApiSuccess(c, struct {
+			*common.PageInfo
+			TotalPending bool `json:"total_pending"`
+		}{pageInfo, true})
+		return
+	}
+	pageInfo.SetTotal(int(total))
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -102,7 +120,7 @@ func GetUserLogs(c *gin.Context) {
 		}
 		filter.StartTimestamp = startTimestamp
 	}
-	logs, total, err := model.GetUserLogs(c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	logs, total, err := model.GetUserLogs(c.Request.Context(), c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -224,73 +242,36 @@ func GetLogByKey(c *gin.Context) {
 }
 
 func GetLogsStat(c *gin.Context) {
-	logType, _ := strconv.Atoi(c.Query("type"))
-	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
-	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	tokenName := c.Query("token_name")
-	username := c.Query("username")
-	modelName := c.Query("model_name")
-	channel, _ := strconv.Atoi(c.Query("channel"))
-	group := c.Query("group")
-	upstreamAccount := c.Query("upstream_account")
-	refusedOnly := false
-	if value := c.Query("refused_only"); value != "" {
-		var err error
-		refusedOnly, err = strconv.ParseBool(value)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid refused_only: " + err.Error()})
-			return
-		}
-	}
-	stat, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, upstreamAccount, refusedOnly)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, "")
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"quota": stat.Quota,
-			"rpm":   stat.Rpm,
-			"tpm":   stat.Tpm,
-		},
-	})
-	return
+	getLogStatistics(c, true)
 }
 
 func GetLogsSelfStat(c *gin.Context) {
-	username := c.GetString("username")
-	logType, _ := strconv.Atoi(c.Query("type"))
-	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
-	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	if c.GetInt("role") < common.RoleAdminUser {
-		var err error
-		if startTimestamp, err = limitLogTimeRange(startTimestamp, endTimestamp); err != nil {
-			common.ApiError(c, err)
-			return
+	getLogStatistics(c, false)
+}
+
+func getLogStatistics(c *gin.Context, admin bool) {
+	filter, err := logFilterFromQuery(c, admin)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	// Request IDs narrow the list only. Preserve the existing statistics scope.
+	filter.RequestId, filter.UpstreamRequestId = "", ""
+	if !admin {
+		filter.Username = c.GetString("username")
+		filter.Channel, _ = strconv.Atoi(c.Query("channel"))
+		if c.GetInt("role") < common.RoleAdminUser {
+			filter.StartTimestamp, err = limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
 		}
 	}
-	tokenName := c.Query("token_name")
-	modelName := c.Query("model_name")
-	channel, _ := strconv.Atoi(c.Query("channel"))
-	group := c.Query("group")
-	quotaNum, err := model.SumUsedQuota(logType, startTimestamp, endTimestamp, modelName, username, tokenName, channel, group, "", false)
+	stat, err := model.SumUsedQuota(c.Request.Context(), filter)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	//tokenNum := model.SumUsedToken(logType, startTimestamp, endTimestamp, modelName, username, tokenName)
-	c.JSON(200, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"quota": quotaNum.Quota,
-			"rpm":   quotaNum.Rpm,
-			"tpm":   quotaNum.Tpm,
-			//"token": tokenNum,
-		},
-	})
-	return
+	common.ApiSuccess(c, stat)
 }

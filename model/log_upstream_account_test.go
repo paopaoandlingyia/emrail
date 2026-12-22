@@ -46,20 +46,20 @@ func TestConsumeLogsFilterAndSumByUpstreamAccount(t *testing.T) {
 		})
 	}
 
-	logs, total, err := GetAllLogs(LogFilter{Type: LogTypeConsume, UpstreamAccount: "friend-a"}, 0, 20)
+	logs, total, err := GetAllLogs(t.Context(), LogFilter{Type: LogTypeConsume, UpstreamAccount: "friend-a"}, 0, 20, LogPageExact)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), total)
 	require.Len(t, logs, 1)
 	assert.Equal(t, "friend-a", logs[0].UpstreamAccount)
 	assert.Equal(t, 120, logs[0].Quota)
 
-	stat, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "", "", 0, "", "friend-a", false)
+	stat, err := SumUsedQuota(t.Context(), LogFilter{UpstreamAccount: "friend-a"})
 	require.NoError(t, err)
 	assert.Equal(t, 120, stat.Quota)
 	assert.Equal(t, 1, stat.Rpm)
 	assert.Equal(t, 15, stat.Tpm)
 
-	userLogs, _, err := GetUserLogs(1, LogFilter{Type: LogTypeConsume}, 0, 20)
+	userLogs, _, err := GetUserLogs(t.Context(), 1, LogFilter{Type: LogTypeConsume}, 0, 20)
 	require.NoError(t, err)
 	require.Len(t, userLogs, 2)
 	assert.Empty(t, userLogs[0].UpstreamAccount)

@@ -32,6 +32,9 @@ func callLogHandler(t *testing.T, handler gin.HandlerFunc, userId int, role int,
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/log?"+query, nil)
 	ctx.Set("id", userId)
 	ctx.Set("role", role)
+	if userId == 1 {
+		ctx.Set("username", "alice")
+	}
 	handler(ctx)
 	var lines []map[string]any
 	for line := range strings.SplitSeq(strings.TrimSpace(recorder.Body.String()), "\n") {
@@ -56,10 +59,10 @@ func seedExportLogs(t *testing.T, mainDB *gorm.DB, logDB *gorm.DB, now int64) {
 	t.Helper()
 	require.NoError(t, mainDB.Create(&model.Channel{Id: 9, Name: "primary"}).Error)
 	logs := []model.Log{
-		{UserId: 1, Username: "alice", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, RequestId: "a-1", UpstreamAccount: "friend-a", Other: `{"admin_info":{"use_channel":["9"],"reject_reason":"claude_stop_reason=refusal","refusal_category":"cyber"}}`},
+		{UserId: 1, Username: "alice", Group: "priority", CreatedAt: now - 3600, Type: model.LogTypeConsume, ModelName: "gpt-a", ChannelId: 9, Quota: 10, RequestId: "a-1", UpstreamAccount: "friend-a", Other: `{"admin_info":{"use_channel":["9"],"reject_reason":"claude_stop_reason=refusal","refusal_category":"cyber"}}`},
 		{UserId: 2, Username: "bob", CreatedAt: now - 1800, Type: model.LogTypeConsume, ModelName: "gpt-b", ChannelId: 9, Quota: 20, RequestId: "b-1"},
-		{UserId: 1, Username: "alice", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
-		{UserId: 1, Username: "alice", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
+		{UserId: 1, Username: "alice", Group: "priority", CreatedAt: now - 60, Type: model.LogTypeError, ModelName: "gpt-a", RequestId: "a-2"},
+		{UserId: 1, Username: "alice", Group: "priority", CreatedAt: now - 400*24*3600, Type: model.LogTypeConsume, ModelName: "gpt-a", RequestId: "a-old"},
 	}
 	for i := range logs {
 		require.NoError(t, logDB.Create(&logs[i]).Error)
@@ -112,6 +115,8 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 				t.Setenv("LOG_SQL_DSN", isolatedDSN)
 				require.NoError(t, model.InitLogDB())
 			} else {
+				t.Setenv("LOG_SQL_DSN", "")
+				require.NoError(t, model.InitLogDB())
 				require.NoError(t, db.AutoMigrate(&model.Log{}))
 			}
 			versionSQL := "SELECT version()"
@@ -131,6 +136,27 @@ func TestLogExportDatabaseMatrix(t *testing.T) {
 			listed = callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, query+"&username=alice")[0]
 			require.Equal(t, true, listed["success"])
 			assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
+
+			groupQuery := query + "&group=priority&page_size=1"
+			stats := callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, groupQuery)[0]
+			require.Equal(t, true, stats["success"])
+			assert.EqualValues(t, 10, stats["data"].(map[string]any)["quota"])
+			personalStats := callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, query+"&username=bob")[0]
+			require.Equal(t, true, personalStats["success"])
+			assert.EqualValues(t, 10, personalStats["data"].(map[string]any)["quota"])
+			page := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, groupQuery+"&mode=page")[0]["data"].(map[string]any)
+			require.Len(t, page["items"], 1)
+			assert.Equal(t, "a-2", page["items"].([]any)[0].(map[string]any)["request_id"])
+			assert.Equal(t, true, page["total_pending"])
+			count := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, groupQuery+"&mode=count")[0]["data"].(map[string]any)
+			assert.Equal(t, map[string]any{"total": float64(2)}, count)
+			last := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, groupQuery+"&mode=page&p=2")[0]["data"].(map[string]any)
+			assert.EqualValues(t, 2, last["total"])
+			assert.NotContains(t, last, "total_pending")
+			assert.Equal(t, "a-1", last["items"].([]any)[0].(map[string]any)["request_id"])
+			beyond := callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, groupQuery+"&mode=page&p=4")[0]["data"].(map[string]any)
+			assert.EqualValues(t, 2, beyond["total"])
+			assert.Empty(t, beyond["items"])
 
 			own := callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, query)
 			require.Len(t, own, 3)

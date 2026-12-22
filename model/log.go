@@ -79,16 +79,18 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 	return input, nil
 }
 
+// idx_logs_group_time serves group/time pagination in order. Keeping type and
+// quota after the tie-breaker also covers the consumption sum without reading log bodies.
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
+	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2;index:idx_logs_group_time,priority:3"`
 	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
-	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_logs_group_time,priority:2"`
+	Type              int    `json:"type" gorm:"index:idx_created_at_type;index:idx_logs_group_time,priority:4"`
 	Content           string `json:"content"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
 	TokenName         string `json:"token_name" gorm:"index;default:''"`
 	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
-	Quota             int    `json:"quota" gorm:"default:0"`
+	Quota             int    `json:"quota" gorm:"default:0;index:idx_logs_group_time,priority:5"`
 	PromptTokens      int    `json:"prompt_tokens" gorm:"default:0"`
 	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
 	UseTime           int    `json:"use_time" gorm:"default:0"`
@@ -96,7 +98,7 @@ type Log struct {
 	ChannelId         int    `json:"channel" gorm:"index"`
 	ChannelName       string `json:"channel_name" gorm:"->"`
 	TokenId           int    `json:"token_id" gorm:"default:0;index"`
-	Group             string `json:"group" gorm:"index"`
+	Group             string `json:"group" gorm:"index;index:idx_logs_group_time,priority:1"`
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
@@ -562,20 +564,53 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	return applyClaudeRefusalFilter(tx, f.RefusedOnly)
 }
 
-func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB)
-	if err != nil {
-		return nil, 0, err
-	}
-	err = tx.Model(&Log{}).Count(&total).Error
-	if err != nil {
-		return nil, 0, err
-	}
-	order := "logs.created_at desc, logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+// Admin log searches default to an exact total for existing API clients.
+// The console can request rows first and count separately on multi-page results.
+type LogPageMode string
+
+const (
+	LogPageExact    LogPageMode = ""
+	LogPageOnly     LogPageMode = "page"
+	LogCountOnly    LogPageMode = "count"
+	LogTotalPending int64       = -1
+)
+
+func GetAllLogs(ctx context.Context, filter LogFilter, startIdx, num int, mode LogPageMode) (logs []*Log, total int64, err error) {
+	err = withLogSearch(ctx, func(db *gorm.DB) error {
+		tx, err := filter.apply(db)
+		if err != nil {
+			return err
+		}
+		if mode == LogCountOnly {
+			err = tx.Model(&Log{}).Count(&total).Error
+			return err
+		}
+		limit := num
+		if mode == LogPageOnly {
+			limit++
+		}
+		order := "logs.created_at desc, logs.id desc"
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			order = clickHouseLogOrder("logs.")
+		}
+		err = tx.Session(&gorm.Session{}).Order(order).Limit(limit).Offset(startIdx).Find(&logs).Error
+		if err != nil {
+			return err
+		}
+		switch {
+		case mode == LogPageOnly && len(logs) > num:
+			logs = logs[:num]
+			total = LogTotalPending
+		case (startIdx == 0 || len(logs) > 0) && len(logs) < limit:
+			total = int64(startIdx) + int64(len(logs))
+		default:
+			// An empty page beyond the first cannot tell us the last valid page.
+			if err = tx.Model(&Log{}).Count(&total).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -610,7 +645,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 			}
 		} else {
 			// Bulk query channels from DB
-			if err = DB.Table("channels").Select("id, name").Where("id IN ?", channelIds.Items()).Find(&channels).Error; err != nil {
+			if err = DB.WithContext(ctx).Table("channels").Select("id, name").Where("id IN ?", channelIds.Items()).Find(&channels).Error; err != nil {
 				return logs, total, err
 			}
 		}
@@ -628,26 +663,32 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 
 const logSearchCountLimit = 10000
 
-func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
-	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
+func GetUserLogs(ctx context.Context, userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
+	err = withLogSearch(ctx, func(db *gorm.DB) error {
+		tx, err := filter.apply(db.Where("logs.user_id = ?", userId))
+		if err != nil {
+			return err
+		}
+		err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
+		if err != nil {
+			common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
+			return common.NewMessage("Failed to query logs")
+		}
+		order := "logs.id desc"
+		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+			order = clickHouseLogOrder("logs.")
+		}
+		err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
+		if err != nil {
+			common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
+			return common.NewMessage("Failed to query logs")
+		}
+
+		return nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
-	if err != nil {
-		common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to query logs")
-	}
-	order := "logs.id desc"
-	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		order = clickHouseLogOrder("logs.")
-	}
-	err = tx.Order(order).Limit(num).Offset(startIdx).Find(&logs).Error
-	if err != nil {
-		common.SysError(common.LogText("failed to search user logs: %s", err.Error()))
-		return nil, 0, common.NewMessage("Failed to query logs")
-	}
-
 	formatUserLogs(logs, startIdx)
 	return logs, total, err
 }
@@ -726,76 +767,40 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string, channel int, group string, upstreamAccount string, refusedOnly bool) (stat Stat, err error) {
-	tx := LOG_DB.Table("logs").Select("COALESCE(sum(quota), 0) quota")
-
-	// 为rpm和tpm创建单独的查询
-	rpmTpmQuery := LOG_DB.Table("logs").Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm")
-
-	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
-		return stat, err
-	}
-	if rpmTpmQuery, err = applyExplicitLogTextFilter(rpmTpmQuery, "username", username); err != nil {
-		return stat, err
-	}
-	if tokenName != "" {
-		tx = tx.Where("token_name = ?", tokenName)
-		rpmTpmQuery = rpmTpmQuery.Where("token_name = ?", tokenName)
-	}
-	if startTimestamp != 0 {
-		tx = tx.Where("created_at >= ?", startTimestamp)
-	}
-	if endTimestamp != 0 {
-		tx = tx.Where("created_at <= ?", endTimestamp)
-	}
-	if tx, err = applyExplicitLogTextFilter(tx, "model_name", modelName); err != nil {
-		return stat, err
-	}
-	if rpmTpmQuery, err = applyExplicitLogTextFilter(rpmTpmQuery, "model_name", modelName); err != nil {
-		return stat, err
-	}
-	if channel != 0 {
-		tx = tx.Where("channel_id = ?", channel)
-		rpmTpmQuery = rpmTpmQuery.Where("channel_id = ?", channel)
-	}
-	if group != "" {
-		tx = tx.Where(logGroupCol+" = ?", group)
-		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
-	}
-	if upstreamAccount != "" {
-		tx = tx.Where("upstream_account = ?", upstreamAccount)
-		rpmTpmQuery = rpmTpmQuery.Where("upstream_account = ?", upstreamAccount)
-	}
-	if tx, err = applyClaudeRefusalFilter(tx, refusedOnly); err != nil {
-		return stat, err
-	}
-	if rpmTpmQuery, err = applyClaudeRefusalFilter(rpmTpmQuery, refusedOnly); err != nil {
-		return stat, err
-	}
-
-	tx = tx.Where("type = ?", LogTypeConsume)
-	rpmTpmQuery = rpmTpmQuery.Where("type = ?", LogTypeConsume)
-
-	// 只统计最近60秒的rpm和tpm
-	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())
-
-	// 执行查询
-	if err := tx.Scan(&stat).Error; err != nil {
-		common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
-		return stat, common.NewMessage("Failed to query statistics")
-	}
-	var rateStat struct {
-		Rpm int
-		Tpm int
-	}
-	if err := rpmTpmQuery.Scan(&rateStat).Error; err != nil {
-		common.SysError(common.LogText("failed to query rpm/tpm stat: %s", err.Error()))
-		return stat, common.NewMessage("Failed to query statistics")
-	}
-	stat.Rpm = rateStat.Rpm
-	stat.Tpm = rateStat.Tpm
-
-	return stat, nil
+func SumUsedQuota(ctx context.Context, filter LogFilter) (stat Stat, err error) {
+	// Statistics always measure consumption, independent of the list's event type.
+	filter.Type = LogTypeConsume
+	err = withLogSearch(ctx, func(db *gorm.DB) error {
+		quota, err := filter.apply(db.Model(&Log{}))
+		if err != nil {
+			return err
+		}
+		if err = quota.Select("COALESCE(sum(quota), 0) quota").Scan(&stat).Error; err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			common.SysError(common.LogText("failed to query log stat: %s", err.Error()))
+			return common.NewMessage("Failed to query statistics")
+		}
+		// RPM and TPM always describe the last minute, even for historical searches.
+		filter.StartTimestamp = time.Now().Add(-time.Minute).Unix()
+		filter.EndTimestamp = 0
+		rate, err := filter.apply(db.Model(&Log{}))
+		if err != nil {
+			return err
+		}
+		var current struct{ Rpm, Tpm int }
+		if err = rate.Select("count(*) rpm, COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0) tpm").Scan(&current).Error; err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			common.SysError(common.LogText("failed to query rpm/tpm stat: %s", err.Error()))
+			return common.NewMessage("Failed to query statistics")
+		}
+		stat.Rpm, stat.Tpm = current.Rpm, current.Tpm
+		return nil
+	})
+	return stat, err
 }
 
 func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string) (token int) {
