@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
+import { skipToken, useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import { useCallback } from 'react'
@@ -37,11 +37,8 @@ import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  DEFAULT_LOGS_DATA,
-  LOG_TYPE_ALL_VALUE,
-  LOG_TYPE_ENUM,
-} from '../constants'
+import { getAdminLogCount } from '../api'
+import { LOG_TYPE_ALL_VALUE, LOG_TYPE_ENUM } from '../constants'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
@@ -160,7 +157,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     ],
   })
 
-  const { data, isLoading, isFetching } = useQuery({
+  const isCommon = logCategory === 'common'
+  const { data, isLoading, isFetching, isError } = useQuery({
+    ...(isCommon ? { retry: false } : {}),
     queryKey: [
       'logs',
       logCategory,
@@ -169,11 +168,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       pagination.pageSize,
       columnFilters,
       searchParams,
-      t,
+      userId,
     ],
-    queryFn: async () => {
+    queryFn: async (context) => {
       const result = await fetchLogsByCategory({
         logCategory,
+        signal: isCommon ? context.signal : undefined,
         isAdmin,
         page: pagination.pageIndex + 1,
         pageSize: pagination.pageSize,
@@ -181,24 +181,35 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         columnFilters,
       })
 
-      if (!result?.success) {
+      if (!result?.success || !result.data) {
         throw createServerError(result, t('Failed to load logs'))
       }
 
-      return result.data || DEFAULT_LOGS_DATA
-    },
-    placeholderData: (previousData, previousQuery) => {
-      if (
-        previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
-      ) {
-        return previousData
-      }
-      return undefined
+      return { ...result.data, countParams: result.countParams }
     },
   })
-
-  const logs = data?.items || []
+  const countParams = data?.countParams
+  const count = useQuery({
+    queryKey: ['usage-logs-count', userId, viewAccess, countParams],
+    retry: false,
+    queryFn: countParams
+      ? async ({ signal }) => {
+          const result = await getAdminLogCount(countParams, signal)
+          if (!result.success || !result.data) {
+            throw createServerError(result, t('Failed to query statistics'))
+          }
+          return result.data.total
+        }
+      : skipToken,
+  })
+  const pendingTotal = !!countParams && count.data == null
+  const logs = isError ? [] : data?.items || []
+  const emptyTitle = isError ? t('Failed to load logs') : t('No Logs Found')
+  const emptyDescription = isError
+    ? ''
+    : t(
+        'No usage logs available. Logs will appear here once API calls are made.'
+      )
   const columns = useColumnsByCategory(
     logCategory,
     isAdmin,
@@ -221,11 +232,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     onColumnFiltersChange,
     manualPagination: true,
     manualFiltering: true,
-    totalCount: data?.total || 0,
-    ensurePageInRange,
+    totalCount: count.data ?? data?.total ?? 0,
+    ensurePageInRange:
+      data && !isError && !pendingTotal ? ensurePageInRange : undefined,
   })
-
-  const isCommon = logCategory === 'common'
 
   return (
     <DataTablePage
@@ -234,10 +244,10 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       columns={columns as ColumnDef<Record<string, unknown>>[]}
       isLoading={isLoadingData}
       isFetching={isFetching}
-      emptyTitle={t('No Logs Found')}
-      emptyDescription={t(
-        'No usage logs available. Logs will appear here once API calls are made.'
-      )}
+      emptyTitle={emptyTitle}
+      emptyDescription={emptyDescription}
+      showPagination={!isError}
+      unknownTotal={pendingTotal}
       skeletonKeyPrefix='usage-log-skeleton'
       applyHeaderSize
       tableClassName={cn(
@@ -247,6 +257,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         <UsageLogsMobileList
           table={table}
           isLoading={isLoadingData}
+          emptyTitle={emptyTitle}
+          emptyDescription={emptyDescription}
           logCategory={logCategory}
         />
       }

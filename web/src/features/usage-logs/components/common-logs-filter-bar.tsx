@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient, useIsFetching, useQuery } from '@tanstack/react-query'
-import { useNavigate, getRouteApi } from '@tanstack/react-router'
+import { useRouter, getRouteApi } from '@tanstack/react-router'
 import type { Table } from '@tanstack/react-table'
 import { Eye, EyeOff } from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
@@ -125,7 +125,7 @@ export function CommonLogsFilterBar<TData>(
 ) {
   const { t } = useTranslation()
   const isMobile = useMediaQuery('(max-width: 640px)')
-  const navigate = useNavigate()
+  const router = useRouter()
   const queryClient = useQueryClient()
   const searchParams = route.useSearch()
   const { isAdminView: isAdmin } = useLogsViewScope()
@@ -226,22 +226,40 @@ export function CommonLogsFilterBar<TData>(
     [searchState]
   )
 
-  const handleApply = useCallback(
-    (nextFilters: CommonLogFilters = filters) => {
-      const filterParams = buildSearchParams(nextFilters, 'common')
-      navigate({
+  const submitSearch = useCallback(
+    (search: Record<string, unknown>) => {
+      const target = {
         to: '/usage-logs/$section',
         params: { section: 'common' },
-        search: {
-          ...filterParams,
-          type: [logType],
-          page: 1,
-        },
-      })
-      queryClient.invalidateQueries({ queryKey: ['logs'] })
-      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+        search: { ...search, page: 1 },
+      } as const
+      // A changed URL starts its own queries. Refetching the old filters here
+      // would start another expensive search just before the route changes.
+      const sameURL =
+        router.buildLocation(target).href === router.state.location.href
+      for (const queryKey of [
+        ['logs', 'common'],
+        ['usage-logs-stats'],
+        ['usage-logs-count'],
+      ]) {
+        void queryClient.invalidateQueries(
+          { queryKey, refetchType: sameURL ? 'active' : 'none' },
+          { cancelRefetch: false }
+        )
+      }
+      if (!sameURL) void router.navigate(target)
     },
-    [filters, logType, navigate, queryClient]
+    [router, queryClient]
+  )
+
+  const handleApply = useCallback(
+    (nextFilters: CommonLogFilters = filters) => {
+      submitSearch({
+        ...buildSearchParams(nextFilters, 'common'),
+        type: [logType],
+      })
+    },
+    [filters, logType, submitSearch]
   )
 
   const handleReset = useCallback(() => {
@@ -258,17 +276,8 @@ export function CommonLogsFilterBar<TData>(
       logType: LOG_TYPE_ALL_VALUE,
     })
 
-    navigate({
-      to: '/usage-logs/$section',
-      params: { section: 'common' },
-      search: {
-        page: 1,
-        ...resetSearch,
-      },
-    })
-    queryClient.invalidateQueries({ queryKey: ['logs'] })
-    queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
+    submitSearch(resetSearch)
+  }, [submitSearch])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

@@ -537,6 +537,7 @@ export interface GetLogsResponse {
   success: boolean
   message?: string
   data?: {
+    total_pending?: boolean
     items: UsageLog[] | MidjourneyLog[] | TaskLog[]
     total: number
     page: number
@@ -599,6 +600,7 @@ export interface GetTaskLogsParams {
  * Configuration for fetching logs by category
  */
 export interface FetchLogsConfig {
+  signal?: AbortSignal
   logCategory: LogCategory
   isAdmin: boolean
   page: number

@@ -26,8 +26,9 @@ import {
 } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
+import { PageFooterProvider } from '@/components/layout/components/page-footer'
 import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -56,6 +57,9 @@ async function renderLogs(props: {
   role: number
   enabledPlans: boolean[]
   activeSubscription: boolean
+  empty?: boolean
+  failSearch?: boolean
+  deferredCount?: Promise<number>
 }) {
   useAuthStore
     .getState()
@@ -72,6 +76,12 @@ async function renderLogs(props: {
     })
   )
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (props.failSearch && url.startsWith('/api/log')) {
+      throw new Error('timeout')
+    }
+    if (props.empty && url.startsWith('/api/log?')) {
+      return { data: { success: true, data: { items: [], total: 0 } } }
+    }
     let data: unknown = { quota: 0, rpm: 0, tpm: 0 }
     if (url === '/api/subscription/admin/plans') {
       data = props.enabledPlans.map((enabled) => ({ plan: { enabled } }))
@@ -86,7 +96,15 @@ async function renderLogs(props: {
       url.startsWith('/api/log?') ||
       url.startsWith('/api/log/self?')
     ) {
-      data = { items: records, total: records.length }
+      if (url.includes('mode=count')) {
+        data = { total: await props.deferredCount }
+      } else {
+        data = {
+          items: records,
+          total: props.deferredCount ? 101 : records.length,
+          total_pending: !!props.deferredCount && url.includes('mode=page'),
+        }
+      }
     } else if (url === '/api/group/') {
       data = []
     } else if (url === '/api/user/self/groups') {
@@ -107,15 +125,21 @@ async function renderLogs(props: {
     history: createMemoryHistory({ initialEntries: ['/usage-logs/common'] }),
   })
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
   })
+  const footer = document.createElement('div')
+  document.body.appendChild(footer)
+  onTestFinished(() => footer.remove())
   render(
-    <QueryClientProvider client={client}>
-      <UsageLogsProvider>
-        <RouterProvider router={router} />
-      </UsageLogsProvider>
-    </QueryClientProvider>
+    <PageFooterProvider container={footer}>
+      <QueryClientProvider client={client}>
+        <UsageLogsProvider>
+          <RouterProvider router={router} />
+        </UsageLogsProvider>
+      </QueryClientProvider>
+    </PageFooterProvider>
   )
+  if (props.empty || props.failSearch || props.deferredCount) return client
   await screen.findAllByText('$0.01')
   await waitFor(() => expect(client.isFetching()).toBe(0))
   return client
@@ -123,6 +147,7 @@ async function renderLogs(props: {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   useAuthStore.setState(useAuthStore.getInitialState(), true)
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   localStorage.clear()
@@ -193,4 +218,94 @@ test('uses personal subscriptions when an admin switches to only-self view', asy
 
   await user.click(screen.getByRole('button', { name: 'Switch scope' }))
   expect(await screen.findByRole('img', { name: 'Wallet' })).toBeVisible()
+})
+
+test('failed log requests show errors instead of empty results or zero usage without retrying', async () => {
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    failSearch: true,
+  })
+  expect((await screen.findAllByText('Failed to load logs'))[0]).toBeVisible()
+  expect(screen.getByText('Failed to query statistics')).toBeVisible()
+  expect(screen.queryByText('No Logs Found')).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.get).mock.calls.filter(([url]) => url.startsWith('/api/log'))
+  ).toHaveLength(2)
+})
+
+test('log rows are visible while the matching total is still pending', async () => {
+  let resolveCount!: (value: number) => void
+  const count = new Promise<number>((resolve) => {
+    resolveCount = resolve
+  })
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    deferredCount: count,
+  })
+  await screen.findAllByText('$0.01')
+  await waitFor(() =>
+    expect(
+      vi.mocked(api.get).mock.calls.some(([url]) => url.includes('mode=count'))
+    ).toBe(true)
+  )
+  expect(screen.getByRole('button', { name: 'Go to next page' })).toBeEnabled()
+  expect(screen.queryByText('101')).not.toBeInTheDocument()
+  resolveCount(321)
+  expect(await screen.findByText('321')).toBeVisible()
+})
+
+test('a successful empty log search shows the empty state and skips counting', async () => {
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    empty: true,
+  })
+  expect((await screen.findAllByText('No Logs Found'))[0]).toBeVisible()
+  expect(screen.queryByText('Failed to load logs')).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.get).mock.calls.filter(([url]) => url.startsWith('/api/log?'))
+  ).toHaveLength(1)
+})
+
+test('switching to personal logs cancels the outstanding admin count', async () => {
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    deferredCount: new Promise<number>(() => {}),
+  })
+  await screen.findAllByText('$0.01')
+  const pending = vi
+    .mocked(api.get)
+    .mock.calls.find(([url]) => url.includes('mode=count'))
+  expect(pending?.[1]?.signal?.aborted).toBe(false)
+  await userEvent.click(screen.getByRole('button', { name: 'Switch scope' }))
+  await waitFor(() => expect(pending?.[1]?.signal?.aborted).toBe(true))
+  expect(await screen.findByRole('img', { name: 'Subscription' })).toBeVisible()
+})
+
+test('a failed total keeps the page usable without retrying the count', async () => {
+  let rejectCount!: (reason: Error) => void
+  const count = new Promise<number>((_, reject) => {
+    rejectCount = reject
+  })
+  const client = await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    deferredCount: count,
+  })
+  await screen.findAllByText('$0.01')
+  rejectCount(new Error('timeout'))
+  await waitFor(() => expect(client.isFetching()).toBe(0))
+  expect(screen.getAllByText('$0.01')[0]).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Go to next page' })).toBeEnabled()
+  expect(
+    vi.mocked(api.get).mock.calls.filter(([url]) => url.includes('mode=count'))
+  ).toHaveLength(1)
 })

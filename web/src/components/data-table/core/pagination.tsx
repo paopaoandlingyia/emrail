@@ -34,11 +34,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { formatNumber } from '@/lib/format'
 import { cn, getPageNumbers } from '@/lib/utils'
 
 type DataTablePaginationProps<TData> = {
   table: Table<TData>
   compact?: boolean
+  unknownTotal?: boolean
 }
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50, 100] as const
@@ -50,6 +52,7 @@ const PAGE_SIZE_SELECT_ITEMS = PAGE_SIZE_OPTIONS.map((pageSize) => ({
 export function DataTablePagination<TData>({
   table,
   compact = false,
+  unknownTotal = false,
 }: DataTablePaginationProps<TData>) {
   const { t } = useTranslation()
   const pagination = table.getState().pagination
@@ -63,14 +66,18 @@ export function DataTablePagination<TData>({
     key: page === '...' ? `gap-after-${pageNumbers[index - 1]}` : String(page),
   }))
 
-  if (compact) {
+  if (compact || unknownTotal) {
     return (
       <nav
         aria-label={t('Page')}
         className='flex w-full min-w-0 flex-wrap items-center justify-between gap-2 text-sm'
       >
         <span className='text-muted-foreground min-w-0 [overflow-wrap:anywhere]'>
-          {t('Total:')} {totalRows.toLocaleString()}
+          {!unknownTotal && (
+            <>
+              {t('Total:')} {formatNumber(totalRows)}
+            </>
+          )}
         </span>
         <div className='flex items-center gap-2'>
           <Button
@@ -84,7 +91,8 @@ export function DataTablePagination<TData>({
             <ChevronLeftIcon />
           </Button>
           <span className='tabular-nums' aria-live='polite'>
-            {currentPage} / {Math.max(1, totalPages)}
+            {currentPage}
+            {!unknownTotal && <> / {Math.max(1, totalPages)}</>}
           </span>
           <Button
             variant='outline'
@@ -112,7 +120,7 @@ export function DataTablePagination<TData>({
         <div className='flex shrink-0 items-baseline gap-1.5 text-xs font-medium whitespace-nowrap sm:text-sm'>
           <span className='text-muted-foreground/80'>{t('Total:')}</span>
           <span className='text-foreground tabular-nums'>
-            {totalRows.toLocaleString()}
+            {formatNumber(totalRows)}
           </span>
         </div>
 

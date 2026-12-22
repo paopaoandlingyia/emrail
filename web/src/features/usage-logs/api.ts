@@ -44,7 +44,8 @@ function buildApiPath(endpoint: string, isAdmin: boolean): string {
 async function fetchLogs<T>(
   endpoint: string,
   params: T,
-  isAdmin: boolean
+  isAdmin: boolean,
+  signal?: AbortSignal
 ): Promise<GetLogsResponse> {
   const paramRecord = params as unknown as Record<string, unknown>
   const queryParams = buildQueryParams({
@@ -53,20 +54,27 @@ async function fetchLogs<T>(
     ...params,
   })
   const path = buildApiPath(endpoint, isAdmin)
-  const res = await api.get(`${path}?${queryParams}`)
+  const res = await api.get(`${path}?${queryParams}`, {
+    signal,
+    disableDuplicate: !!signal,
+  })
   return res.data
 }
 
 async function fetchLogStats<T>(
   endpoint: string,
   params: T,
-  isAdmin: boolean
+  isAdmin: boolean,
+  signal?: AbortSignal
 ): Promise<GetLogStatsResponse> {
   const queryParams = buildQueryParams(
     params as unknown as Record<string, unknown>
   )
   const path = buildApiPath(endpoint, isAdmin)
-  const res = await api.get(`${path}/stat?${queryParams}`)
+  const res = await api.get(`${path}/stat?${queryParams}`, {
+    signal,
+    disableDuplicate: !!signal,
+  })
   return res.data
 }
 
@@ -74,25 +82,42 @@ async function fetchLogStats<T>(
 // Common Log APIs
 // ============================================================================
 
-export const getAllLogs = (params: GetLogsParams = {}) =>
-  fetchLogs('/api/log', params, true)
+export const getAllLogs = (params: GetLogsParams = {}, signal?: AbortSignal) =>
+  fetchLogs('/api/log', { ...params, mode: 'page' }, true, signal)
 
 export const getUserLogs = (
   params: Omit<
     GetLogsParams,
     'username' | 'channel' | 'upstream_account' | 'refused_only'
-  > = {}
-) => fetchLogs('/api/log', params, false)
+  > = {},
+  signal?: AbortSignal
+) => fetchLogs('/api/log', params, false, signal)
 
-export const getLogStats = (params: GetLogStatsParams = {}) =>
-  fetchLogStats('/api/log', params, true)
+export const getLogStats = (
+  params: GetLogStatsParams = {},
+  signal?: AbortSignal
+) => fetchLogStats('/api/log', params, true, signal)
 
 export const getUserLogStats = (
   params: Omit<
     GetLogStatsParams,
     'username' | 'channel' | 'upstream_account' | 'refused_only'
-  > = {}
-) => fetchLogStats('/api/log', params, false)
+  > = {},
+  signal?: AbortSignal
+) => fetchLogStats('/api/log', params, false, signal)
+
+export async function getAdminLogCount(
+  params: GetLogsParams,
+  signal: AbortSignal
+) {
+  const query = buildQueryParams({ ...params, mode: 'count' })
+  const result = await api.get<{
+    success: boolean
+    message?: string
+    data?: { total: number }
+  }>(`/api/log?${query}`, { signal, disableDuplicate: true })
+  return result.data
+}
 
 /**
  * Stream the logs matching params, newest first. The server sends one JSON

@@ -110,7 +110,8 @@ it('applies the administrator refusal filter to URL and statistics, resetting pa
   )
   await waitFor(() =>
     expect(api.get).toHaveBeenCalledWith(
-      expect.stringMatching(/\/api\/log\/stat\?.*refused_only=true/)
+      expect.stringMatching(/\/api\/log\/stat\?.*refused_only=true/),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
   )
   await userEvent.click(screen.getByRole('button', { name: 'Reset' }))

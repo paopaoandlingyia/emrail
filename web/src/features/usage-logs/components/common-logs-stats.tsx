@@ -22,11 +22,11 @@ import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatLogQuota } from '@/lib/format'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getLogStats, getUserLogStats } from '../api'
-import { DEFAULT_LOG_STATS } from '../constants'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -51,31 +51,45 @@ function StatBadge(props: {
 export function CommonLogsStats() {
   const { t } = useTranslation()
   const { isAdminView: isAdmin } = useLogsViewScope()
+  const userId = useAuthStore((state) => state.auth.user?.id)
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
 
-  const { data: stats, isLoading } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams],
-    queryFn: async () => {
+  const {
+    data: stats,
+    isLoading,
+    isError,
+  } = useQuery({
+    queryKey: [
+      'usage-logs-stats',
+      userId,
+      isAdmin,
+      { ...searchParams, page: undefined, pageSize: undefined },
+    ],
+    retry: false,
+    queryFn: async ({ signal }) => {
       const params = buildApiParams({
         page: 1,
         pageSize: 1,
         searchParams,
-        columnFilters: [],
         isAdmin,
       })
-
       const result = isAdmin
-        ? requireServerSuccess(await getLogStats(params))
-        : requireServerSuccess(await getUserLogStats(params))
-
-      return result.success
-        ? result.data || DEFAULT_LOG_STATS
-        : DEFAULT_LOG_STATS
+        ? await getLogStats(params, signal)
+        : await getUserLogStats(params, signal)
+      if (!result.success || !result.data) {
+        throw createServerError(result, t('Failed to query statistics'))
+      }
+      return result.data
     },
-    placeholderData: (previousData) => previousData,
   })
-
+  if (isError) {
+    return (
+      <span role='alert' className='text-destructive text-sm'>
+        {t('Failed to query statistics')}
+      </span>
+    )
+  }
   if (isLoading) {
     return (
       <div className='flex items-center gap-2'>

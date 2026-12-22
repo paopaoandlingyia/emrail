@@ -251,7 +251,7 @@ export function buildApiParams(config: {
  */
 export async function fetchLogsByCategory(
   config: FetchLogsConfig
-): Promise<GetLogsResponse> {
+): Promise<GetLogsResponse & { countParams?: GetLogsParams }> {
   const { logCategory, isAdmin, page, pageSize, searchParams, columnFilters } =
     config
 
@@ -263,7 +263,14 @@ export async function fetchLogsByCategory(
       columnFilters,
       isAdmin,
     })
-    return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
+    if (!isAdmin) return getUserLogs(params, config.signal)
+    const result = await getAllLogs(params, config.signal)
+    if (!result.data?.total_pending) return result
+    // Reuse the exact time range of the rows, including implicit defaults.
+    return {
+      ...result,
+      countParams: { ...params, p: undefined, page_size: undefined },
+    }
   }
 
   // For drawing and task logs
