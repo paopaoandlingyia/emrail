@@ -713,8 +713,9 @@ export function useCommonLogsColumns(
           const log = row.original
           if (!isDisplayableLogType(log.type)) return null
 
-          const modelInfo = formatModelName(log)
-          const requestPlugins = parseLogOther(log.other)?.request_plugins
+          const other = parseLogOther(log.other)
+          const modelInfo = formatModelName(log, other, isAdmin)
+          const requestPlugins = other?.request_plugins
 
           return (
             <div className='flex w-fit flex-col gap-0.5'>

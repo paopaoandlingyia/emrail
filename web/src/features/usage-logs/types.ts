@@ -203,6 +203,15 @@ export type RequestPluginAdminStep = {
 
 export interface LogOtherData {
   admin_info?: {
+    is_model_mapped?: boolean
+    upstream_model_name?: string
+    // Diagnostic only. Whether the names disagree is derived in the UI via
+    // isResponseModelMismatch so old rows follow the current comparison rule.
+    response_model?: {
+      requested_model: string
+      upstream_model: string
+      returned_model: string
+    }
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean
@@ -292,15 +301,6 @@ export interface LogOtherData {
   cache_creation_ratio_5m?: number
   cache_creation_ratio_1h?: number
   cache_creation_ratio_12h?: number
-  is_model_mapped?: boolean
-  upstream_model_name?: string
-  // Diagnostic only. Whether the names disagree is derived in the UI via
-  // isResponseModelMismatch so old rows follow the current comparison rule.
-  response_model?: {
-    requested_model: string
-    upstream_model: string
-    returned_model: string
-  }
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number

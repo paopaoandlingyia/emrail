@@ -240,24 +240,16 @@ export function getResponseTimeColor(
 /**
  * Format model name with mapping indicator
  */
-export function formatModelName(log: UsageLog): {
-  name: string
-  isMapped: boolean
-  actualModel?: string
-  responseModel?: LogOtherData['response_model']
-} {
-  const other = parseLogOther(log.other)
-  const isMapped = !!(
-    other?.is_model_mapped &&
-    other?.upstream_model_name &&
-    other.upstream_model_name !== ''
-  )
-
+export function formatModelName(
+  log: UsageLog,
+  other: LogOtherData | null,
+  isAdmin: boolean
+) {
+  const admin = isAdmin ? other?.admin_info : undefined
   return {
     name: log.model_name,
-    isMapped,
-    actualModel: isMapped ? other.upstream_model_name : undefined,
-    responseModel: other?.response_model,
+    actualModel: admin?.is_model_mapped ? admin.upstream_model_name : undefined,
+    responseModel: admin?.response_model,
   }
 }
 

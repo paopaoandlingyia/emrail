@@ -16,14 +16,15 @@ const (
 	logOtherContentPartsKey = "content_parts"
 )
 
-// legacySensitiveLogOtherKeys are historical top-level fields that must never
-// be written via SetPublic and must be stripped from user-visible projections.
-var legacySensitiveLogOtherKeys = []string{
+// Admin views fold these historical top-level keys into admin_info.
+var legacyAdminKeys = []string{"reject_reason", "is_model_mapped", "upstream_model_name", "response_model"}
+
+// Block both new public writes and historical values in self/token views.
+var legacySensitiveLogOtherKeys = append([]string{
 	"channel_id",
 	"channel_name",
 	"channel_type",
-	"reject_reason",
-}
+}, legacyAdminKeys...)
 
 type logOtherVisibility int
 
@@ -201,28 +202,30 @@ func (o *LogOther) MarshalJSON() ([]byte, error) {
 	return common.Marshal(o.toMap())
 }
 
-func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
-	rejectReason, ok := values["reject_reason"]
-	if !ok {
+func normalizeLegacyAdminInfo(values map[string]json.RawMessage) bool {
+	if !slices.ContainsFunc(legacyAdminKeys, func(key string) bool { return values[key] != nil }) {
 		return false
 	}
-
-	adminInfo := make(map[string]json.RawMessage)
-	if rawAdminInfo, exists := values[logOtherAdminInfoKey]; exists {
-		_ = common.Unmarshal(rawAdminInfo, &adminInfo)
+	var adminInfo map[string]json.RawMessage
+	if raw, ok := values[logOtherAdminInfoKey]; ok {
+		_ = common.Unmarshal(raw, &adminInfo)
 	}
 	if adminInfo == nil {
 		adminInfo = make(map[string]json.RawMessage)
 	}
-	if _, exists := adminInfo["reject_reason"]; !exists {
-		adminInfo["reject_reason"] = rejectReason
+	for _, key := range legacyAdminKeys {
+		if value, exists := values[key]; exists && adminInfo[key] == nil {
+			adminInfo[key] = value
+		}
 	}
 	encodedAdminInfo, err := common.Marshal(adminInfo)
 	if err != nil {
 		return false
 	}
 	values[logOtherAdminInfoKey] = encodedAdminInfo
-	delete(values, "reject_reason")
+	for _, key := range legacyAdminKeys {
+		delete(values, key)
+	}
 	return true
 }
 
@@ -257,7 +260,7 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			}
 		}
 	} else {
-		changed = normalizeLegacyRejectReason(values)
+		changed = normalizeLegacyAdminInfo(values)
 		if visibility == logOtherVisibilityAdmin {
 			if _, exists := values[logOtherRootInfoKey]; exists {
 				delete(values, logOtherRootInfoKey)

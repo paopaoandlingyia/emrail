@@ -12,8 +12,10 @@ import (
 
 func TestTaskLogDTOSeparatesUserAdminAndRootDetails(t *testing.T) {
 	task := &model.Task{
-		TaskID:   "task_public",
-		Platform: "document-parser",
+		TaskID:     "task_public",
+		ChannelId:  42,
+		Properties: model.Properties{OriginModelName: "alias", UpstreamModelName: "private-route"},
+		Platform:   "document-parser",
 		PrivateData: model.TaskPrivateData{
 			Key:            "channel-secret-canary",
 			UpstreamTaskID: "upstream-private",
@@ -37,10 +39,14 @@ func TestTaskLogDTOSeparatesUserAdminAndRootDetails(t *testing.T) {
 	}
 
 	userView := tasksToDto([]*model.Task{task}, false, common.RoleCommonUser)[0]
+	assert.Zero(t, userView.ChannelId)
+	assert.Equal(t, model.Properties{OriginModelName: "alias"}, userView.Properties)
 	assert.Nil(t, userView.AdminInfo)
 	assert.Nil(t, userView.RootInfo)
 
 	adminView := tasksToDto([]*model.Task{task}, false, common.RoleAdminUser)[0]
+	assert.Equal(t, 42, adminView.ChannelId)
+	assert.Equal(t, "private-route", adminView.Properties.(model.Properties).UpstreamModelName)
 	require.NotNil(t, adminView.AdminInfo)
 	require.NotNil(t, adminView.AdminInfo.TaskPlugin)
 	assert.Equal(t, "document-parser", adminView.AdminInfo.TaskPlugin.Key)

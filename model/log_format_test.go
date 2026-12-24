@@ -87,11 +87,14 @@ func TestTaskPluginLogVisibilityIsRoleSeparated(t *testing.T) {
 
 func TestLegacyLogOtherVisibilityIsRoleSeparated(t *testing.T) {
 	other := common.MapToJsonStr(map[string]any{
-		"request_path":  "/v1/chat/completions",
-		"channel_id":    202,
-		"channel_name":  "legacy-secret-channel",
-		"channel_type":  1,
-		"reject_reason": "legacy-policy-rejection",
+		"request_path":        "/v1/chat/completions",
+		"is_model_mapped":     true,
+		"upstream_model_name": "vendor@private",
+		"response_model":      map[string]any{"returned_model": "internal"},
+		"channel_id":          202,
+		"channel_name":        "legacy-secret-channel",
+		"channel_type":        1,
+		"reject_reason":       "legacy-policy-rejection",
 		"admin_info": map[string]any{
 			"existing_admin_field": "preserved",
 		},
@@ -114,13 +117,13 @@ func TestLegacyLogOtherVisibilityIsRoleSeparated(t *testing.T) {
 		formatUserLogs(logs, 10)
 
 		assert.Equal(t, 11, logs[0].Id)
-		assert.Equal(t, 77, logs[0].ChannelId)
+		assert.Zero(t, logs[0].ChannelId)
 		assert.Empty(t, logs[0].ChannelName)
 		parsed, err := common.StrToMap(logs[0].Other)
 		require.NoError(t, err)
 		assert.Equal(t, "/v1/chat/completions", parsed["request_path"])
 		for _, key := range []string{
-			"channel_id",
+			"is_model_mapped", "upstream_model_name", "response_model", "channel_id",
 			"channel_name",
 			"channel_type",
 			"reject_reason",
@@ -145,6 +148,9 @@ func TestLegacyLogOtherVisibilityIsRoleSeparated(t *testing.T) {
 		assert.Contains(t, parsed, "audit_info")
 		adminInfo, ok := parsed["admin_info"].(map[string]any)
 		require.True(t, ok)
+		assert.Equal(t, true, adminInfo["is_model_mapped"])
+		assert.Equal(t, "vendor@private", adminInfo["upstream_model_name"])
+		assert.Equal(t, map[string]any{"returned_model": "internal"}, adminInfo["response_model"])
 		assert.Equal(t, "preserved", adminInfo["existing_admin_field"])
 		assert.Equal(t, "legacy-policy-rejection", adminInfo["reject_reason"])
 	})
@@ -162,6 +168,9 @@ func TestLegacyLogOtherVisibilityIsRoleSeparated(t *testing.T) {
 		assert.Contains(t, parsed, "audit_info")
 		adminInfo, ok := parsed["admin_info"].(map[string]any)
 		require.True(t, ok)
+		assert.Equal(t, true, adminInfo["is_model_mapped"])
+		assert.Equal(t, "vendor@private", adminInfo["upstream_model_name"])
+		assert.Equal(t, map[string]any{"returned_model": "internal"}, adminInfo["response_model"])
 		assert.Equal(t, "preserved", adminInfo["existing_admin_field"])
 		assert.Equal(t, "legacy-policy-rejection", adminInfo["reject_reason"])
 	})
