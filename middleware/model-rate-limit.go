@@ -172,7 +172,21 @@ func modelRequestSucceeded(c *gin.Context) bool {
 // ModelRequestRateLimit 模型请求限流中间件
 func ModelRequestRateLimit() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		// 在每个请求时检查是否启用限流
+		// 获取分组
+		group := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
+		if group == "" {
+			group = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		}
+
+		// Reject excess in-flight requests before spending the user's rate budget.
+		if limit := setting.UserConcurrencyLimit(group); limit > 0 {
+			release := acquireModelRequestSlot(c, group, limit)
+			if release == nil {
+				return
+			}
+			defer release()
+		}
+
 		if !setting.ModelRequestRateLimitEnabled {
 			c.Next()
 			return
@@ -182,12 +196,6 @@ func ModelRequestRateLimit() func(c *gin.Context) {
 		duration := rateLimitDurationSeconds(setting.ModelRequestRateLimitDurationMinutes)
 		totalMaxCount := setting.ModelRequestRateLimitCount
 		successMaxCount := setting.ModelRequestRateLimitSuccessCount
-
-		// 获取分组
-		group := common.GetContextKeyString(c, constant.ContextKeyTokenGroup)
-		if group == "" {
-			group = common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-		}
 
 		// 获取分组的限流配置。配置了独立限流的分组按用户和分组单独计数，
 		// 其余分组共用该用户的全局计数

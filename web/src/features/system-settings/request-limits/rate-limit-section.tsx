@@ -45,6 +45,8 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { ConcurrencyLimitField } from './concurrency-limit-field'
+import { isValidConcurrencyConfig } from './concurrency-limit-validation'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
 const isValidJSON = (value: string | undefined) => {
@@ -81,6 +83,9 @@ const createRateLimitSchema = (t: (key: string) => string) => {
         (value) => Number.isInteger(value) && value >= 1 && value <= 100000000,
         { error: countTokensLimitError }
       ),
+    GroupUserConcurrencyLimits: z.string().refine(isValidConcurrencyConfig, {
+      message: t('Invalid JSON format or values out of allowed range'),
+    }),
     ModelRequestRateLimitGroup: z
       .string()
       .optional()
@@ -357,6 +362,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
               </FormItem>
             )}
           />
+          <ConcurrencyLimitField />
         </SettingsForm>
       </Form>
     </SettingsSection>

@@ -30,6 +30,7 @@ const defaultSecuritySettings: SecuritySettings = {
   ModelRequestRateLimitSuccessCount: 1000,
   ModelRequestRateLimitDurationMinutes: 1,
   ModelRequestRateLimitGroup: '',
+  GroupUserConcurrencyLimits: '{}',
   'count_tokens_rate_limit_setting.max_requests': 20,
   'fetch_setting.enable_ssrf_protection': true,
   'fetch_setting.allow_private_ip': false,

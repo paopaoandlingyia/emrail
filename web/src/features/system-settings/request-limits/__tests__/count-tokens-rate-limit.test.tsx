@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -40,6 +40,7 @@ function SettingsFixture() {
             ModelRequestRateLimitSuccessCount: 1000,
             ModelRequestRateLimitDurationMinutes: 1,
             ModelRequestRateLimitGroup: '',
+            GroupUserConcurrencyLimits: '{}',
             countTokensMaxRequests: 20,
           }}
         />
@@ -95,4 +96,38 @@ test('entering zero marks the field invalid and prevents saving', async () => {
 
   expect(input).toHaveAttribute('aria-invalid', 'true')
   expect(save).not.toHaveBeenCalled()
+})
+
+test('only saves valid per-user concurrency limits independently of RPM', async () => {
+  const save = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  renderRateLimits()
+  const input = screen.getByRole('textbox', {
+    name: 'Per-user concurrency limits by group',
+  })
+  const submit = screen.getByRole('button', { name: 'Save rate limits' })
+  expect(input).toHaveValue('{}')
+  for (const value of [
+    'null',
+    '[]',
+    '{"default":0}',
+    '{" ":1}',
+    '{"vip":1.5}',
+  ]) {
+    fireEvent.input(input, { target: { value } })
+    await user.click(submit)
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(save).not.toHaveBeenCalled()
+  }
+  const value = '{"default":3,"vip":5}'
+  fireEvent.input(input, { target: { value } })
+  await user.click(submit)
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledExactlyOnceWith('/api/option/', {
+      key: 'GroupUserConcurrencyLimits',
+      value,
+    })
+  )
 })

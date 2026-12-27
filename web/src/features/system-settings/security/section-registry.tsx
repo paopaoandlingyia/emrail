@@ -36,6 +36,7 @@ const SECURITY_SECTIONS = [
           ModelRequestRateLimitDurationMinutes:
             settings.ModelRequestRateLimitDurationMinutes,
           ModelRequestRateLimitGroup: settings.ModelRequestRateLimitGroup,
+          GroupUserConcurrencyLimits: settings.GroupUserConcurrencyLimits,
           countTokensMaxRequests:
             settings['count_tokens_rate_limit_setting.max_requests'],
         }}
