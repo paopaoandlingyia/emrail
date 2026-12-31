@@ -228,10 +228,7 @@ func GetLogByKey(c *gin.Context) {
 	}
 	logs, err := model.GetLogByTokenId(tokenId)
 	if err != nil {
-		c.JSON(200, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	c.JSON(200, gin.H{
@@ -258,7 +255,11 @@ func getLogStatistics(c *gin.Context, admin bool) {
 	// Request IDs narrow the list only. Preserve the existing statistics scope.
 	filter.RequestId, filter.UpstreamRequestId = "", ""
 	if !admin {
-		filter.Username = c.GetString("username")
+		filter.UserID = c.GetInt("id")
+		if filter.UserID <= 0 {
+			common.ApiErrorT(c, "Invalid user ID")
+			return
+		}
 		filter.Channel, _ = strconv.Atoi(c.Query("channel"))
 		if c.GetInt("role") < common.RoleAdminUser {
 			filter.StartTimestamp, err = limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)

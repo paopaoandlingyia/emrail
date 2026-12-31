@@ -1,12 +1,10 @@
 package middleware
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,7 +15,6 @@ import (
 // HTTPStats 存储HTTP统计信息
 type HTTPStats struct {
 	activeConnections int64
-	activeWG          sync.WaitGroup
 }
 
 var globalStats = &HTTPStats{}
@@ -30,37 +27,10 @@ func StatsMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		globalStats.activeWG.Add(1)
-		// 增加活跃连接数
 		atomic.AddInt64(&globalStats.activeConnections, 1)
-
-		// 确保在请求结束时减少连接数
-		defer func() {
-			atomic.AddInt64(&globalStats.activeConnections, -1)
-			globalStats.activeWG.Done()
-		}()
+		defer atomic.AddInt64(&globalStats.activeConnections, -1)
 
 		c.Next()
-	}
-}
-
-// WaitForActiveConnections waits until every handler tracked by StatsMiddleware
-// (including hijacked WebSockets, which net/http.Server.Shutdown does not track)
-// has returned, or until ctx expires.
-func WaitForActiveConnections(ctx context.Context) error {
-	if atomic.LoadInt64(&globalStats.activeConnections) == 0 {
-		return nil
-	}
-	done := make(chan struct{})
-	go func() {
-		globalStats.activeWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 

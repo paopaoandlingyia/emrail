@@ -1,11 +1,9 @@
 package middleware
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
@@ -102,41 +100,4 @@ func TestNewInternalStatsServerValidationAndHandler(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil))
 	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestWaitForActiveConnectionsWaitsUntilInFlightHandlerReturns(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	engine.Use(StatsMiddleware())
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	engine.GET("/v1/responses", func(c *gin.Context) {
-		close(started)
-		<-release
-		c.Status(http.StatusOK)
-	})
-
-	reqDone := make(chan struct{})
-	go func() {
-		defer close(reqDone)
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/responses", nil))
-	}()
-
-	<-started
-
-	timeoutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	assert.ErrorIs(t, WaitForActiveConnections(timeoutCtx), context.DeadlineExceeded)
-
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- WaitForActiveConnections(context.Background())
-	}()
-
-	close(release)
-	<-reqDone
-	require.NoError(t, <-waitDone)
-	assert.Equal(t, int64(0), GetStats().ActiveConnections)
 }

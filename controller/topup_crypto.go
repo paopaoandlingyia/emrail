@@ -118,20 +118,14 @@ func cryptoTopUpPrice(amount int64, userID int, cfg setting.CryptoPaymentConfig)
 	if err := cfg.Validate(); err != nil {
 		return 0, 0, err
 	}
-	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
-		return 0, 0, fmt.Errorf("invalid quota conversion rate")
-	}
-	quota, err := validateTopUpQuota(amount)
+	quantity, err := parseTopUpQuantity(amount)
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := model.ValidateTopUpQuotaCapacity(userID, quota); err != nil {
+	if err := model.ValidateTopUpQuotaCapacity(userID, quantity.quota); err != nil {
 		return 0, 0, err
 	}
-	dollars := decimal.NewFromInt(amount)
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		dollars = dollars.Div(decimal.NewFromFloat(common.QuotaPerUnit))
-	}
+	dollars := quantity.units
 	if dollars.LessThan(decimal.NewFromInt(cfg.MinTopUp)) {
 		return 0, 0, fmt.Errorf("minimum top-up is %d", cfg.MinTopUp)
 	}
@@ -158,7 +152,7 @@ func cryptoTopUpPrice(amount int64, userID int, cfg setting.CryptoPaymentConfig)
 	if !price.IsPositive() || price.GreaterThan(decimal.NewFromInt(1000000)) {
 		return 0, 0, fmt.Errorf("payment must be greater than zero and at most 1000000 USDT")
 	}
-	return quota, price.Shift(6).IntPart(), nil
+	return quantity.quota, price.Shift(6).IntPart(), nil
 }
 
 func RequestCryptoAmount(c *gin.Context) {
